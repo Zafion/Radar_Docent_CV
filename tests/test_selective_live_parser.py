@@ -1,8 +1,8 @@
 import unittest
 from unittest.mock import patch
 
-from app.services.parse_selection import reason, selective_live_selection
-from app.services.selective_live_parser import parse_selected
+from app.services.parse_selection import CURRENT_SELECTION, reason, selective_live_selection
+from app.services.selective_live_parser import parse_selected, parse_selected_historical
 
 
 class SelectiveLiveTests(unittest.TestCase):
@@ -42,6 +42,26 @@ class SelectiveLiveTests(unittest.TestCase):
             finally:
                 for p in reversed(patches):
                     p.stop()
+
+    def test_historical_entrypoint_scopes_every_parser_without_live_intent(self):
+        names = ['OfferedPositionsParserService', 'FinalAwardListingMaestrosParserService',
+                 'FinalAwardListingSecundariaParserService', 'DifficultCoverageProvisionalParserService',
+                 'DocentBagParticipantsParserService', 'NonDocentParserService']
+        observed = []
+        def parse():
+            observed.append(CURRENT_SELECTION.get())
+            return []
+        patches = [patch('app.services.selective_live_parser.' + name) for name in names]
+        mocks = [p.start() for p in patches]
+        try:
+            for mock in mocks:
+                mock.return_value.parse_all_documents.side_effect = parse
+            self.assertEqual(parse_selected_historical([self.entry]), {'processed': 0, 'failed': 0})
+            self.assertEqual(len(observed), 6)
+            self.assertTrue(all(scope.selective_historical and not scope.selective_live for scope in observed))
+        finally:
+            for p in reversed(patches):
+                p.stop()
 
 
 if __name__ == '__main__':

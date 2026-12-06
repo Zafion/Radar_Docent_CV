@@ -9,21 +9,19 @@ from pathlib import Path
 import tempfile
 from urllib.parse import urlsplit
 
-import psycopg
 from psycopg.conninfo import conninfo_to_dict
-from psycopg.rows import dict_row
 
 from app.services.document_registry import DocumentRegistryService
-from app.services.selective_live_parser import parse_selected
+from app.services.selective_live_parser import parse_selected, parse_selected_historical
 from app.services.selective_lock_supervisor import InheritedLockFence
 from app.services.selective_manifest import validate_technical_manifest
 from app.services.selective_db_fence import TransactionAuthorization
 from app.services.selective_baseline import classify_and_record
-from app.storage.db import _require_db_url, selective_transaction_fence
+from app.storage.db import _require_db_url, selective_transaction_fence, verified_connections
 from scripts.import_remote_fetch import import_manifest
 
 
-def run_synthetic_v3(*, root, cluster_token, staging, manifest_bytes, manifest_sha256, lock_paths, authorization=None, baseline_id=None):
+def run_synthetic_v3(*, root, cluster_token, staging, manifest_bytes, manifest_sha256, lock_paths, authorization=None, baseline_id=None, historical=False):
     """Execute only on an owned temporary test cluster, never production."""
     root=Path(root).resolve(); staging=Path(staging).resolve()
     test_root=(Path(__file__).resolve().parents[2]/'auditoria_local').resolve()
@@ -57,17 +55,24 @@ def run_synthetic_v3(*, root, cluster_token, staging, manifest_bytes, manifest_s
             or params.get('dbname')!='funk_validation' or params.get('user')!='funk_validation_owner'
             or params.get('service')):
         raise ValueError('synthetic_database_required')
-    with psycopg.connect(_require_db_url(),row_factory=dict_row) as conn:
-        meta=conn.execute("SELECT current_setting('data_directory') AS d, current_setting('funkcionario.validation_token') AS t, current_setting('listen_addresses') AS l").fetchone()
-        if Path(meta['d']).resolve()!=(root/'d').resolve() or meta['t']!=cluster_token or meta['l']:
+    def verify_connection(conn):
+        row = conn.execute("SELECT current_database() AS db, current_user AS usr, current_setting('data_directory') AS d, current_setting('funkcionario.validation_token') AS t, current_setting('listen_addresses') AS l").fetchone()
+        if (row['db'] != 'funk_validation' or row['usr'] != 'funk_validation_owner'
+                or Path(row['d']).resolve() != (root/'d').resolve() or row['t'] != cluster_token or row['l']):
             raise ValueError('synthetic_database_identity')
+        conn.rollback()
+    with verified_connections(verify_connection), selective_transaction_fence(fence,authorization):
         # Hold a shared row lock for the entire cycle; per-write transactions
         # take compatible shared locks. Revocation takes FOR UPDATE and cannot
         # commit between the cycle's individual transactions.
-        fence.check()
-        authorization.acquire(conn)
-        with selective_transaction_fence(fence,authorization):
-            from app.storage.db import get_connection
+        from app.storage.db import get_connection
+        anchor=get_connection()
+        try:
+            anchor.execute('SELECT 1')  # Acquires the same transactional authorization.
+            if historical:
+                result = _run_validated(entries, staging, root, fence, intent='historical_import')
+                result['classifications'] = {'historical_import': len(entries)}
+                return result
             decisions=[];connection=get_connection()
             try:
                 for entry in entries:
@@ -81,9 +86,12 @@ def run_synthetic_v3(*, root, cluster_token, staging, manifest_bytes, manifest_s
             result=_run_validated(accepted,staging,root,fence) if accepted else {'processed':0,'failed':0}
             result['classifications']={kind:decisions.count(kind) for kind in sorted(set(decisions))}
             return result
+        finally:
+            anchor.rollback()
+            anchor.close()
 
 
-def _run_validated(entries,staging,root,fence):
+def _run_validated(entries,staging,root,fence,*,intent='live_new'):
     from app.storage.db import get_connection
     db=get_connection()
     try:
@@ -100,7 +108,7 @@ def _run_validated(entries,staging,root,fence):
             if len(matches)>1: raise ValueError('ambiguous_identity')
             if matches:
                 row=dict(matches[0])
-                if row.pop('notification_ingest_intent')!='live_new' or any(
+                if row.pop('notification_ingest_intent')!=intent or any(
                         row[k]!=asset[k] for k in ('source_key','source_url','canonical_url','url',
                                                    'asset_role','title','publication_date_text')):
                     raise ValueError('historical_or_inconsistent_version')
@@ -115,7 +123,7 @@ def _run_validated(entries,staging,root,fence):
                         original_filename=entry['file'],stored_filename=sha+'.pdf',
                         relative_file_path=entry['file'],size_bytes=entry['size_bytes'],content_type='application/pdf')
             legacy={'schema_version':1,'sources':[{'source_key':asset['source_key'],
-                    'source_url':asset['source_url'],'source_label':'synthetic fixture',
+                    'source_url':asset['source_url'],'source_label':asset['source_key'],
                     'status':'success','results':[result]}]}
             fence.check()
             with tempfile.TemporaryDirectory(prefix='selected-',dir=root) as temp:
@@ -124,7 +132,7 @@ def _run_validated(entries,staging,root,fence):
                 fence.check(); manifest=incoming/'manifest.json'; manifest.write_text(json.dumps(legacy))
                 with redirect_stdout(io.StringIO()):
                     import_manifest(manifest_path=manifest,incoming_dir=incoming,
-                                    data_dir=root/'imported',notification_intent='live_new')
+                                    data_dir=root/'imported',notification_intent=intent)
             db.rollback()
             row=db.execute('''SELECT a.id AS asset_id,a.document_version_id,v.sha256,s.source_key,a.canonical_url
                 FROM assets a JOIN sources s ON s.id=a.source_id JOIN document_versions v ON v.id=a.document_version_id
@@ -134,7 +142,19 @@ def _run_validated(entries,staging,root,fence):
         db.rollback()
     finally:
         db.close()
-    registered=DocumentRegistryService().register_selected_live(chosen)
-    result=parse_selected(registered)
+    registry=DocumentRegistryService()
+    registered=(registry.register_selected_historical(chosen) if intent=='historical_import'
+                else registry.register_selected_live(chosen))
+    result=(parse_selected_historical(registered) if intent=='historical_import' else parse_selected(registered))
+    if intent == 'historical_import':
+        check = get_connection()
+        try:
+            for document in registered:
+                state = check.execute('SELECT parsed_at FROM documents WHERE id=%s', (document['document_id'],)).fetchone()
+                if state is None or state['parsed_at'] is None:
+                    raise ValueError('historical_document_pending_review')
+        finally:
+            check.rollback()
+            check.close()
     fence.check()
     return result

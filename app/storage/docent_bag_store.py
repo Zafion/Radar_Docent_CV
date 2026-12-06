@@ -127,6 +127,11 @@ class DocentBagStore:
             processing_unsuccessful(self.connection, parse_run_id, status)
 
     def clear_for_document(self, document_id: int) -> None:
+        from app.services.parse_selection import CURRENT_SELECTION
+        if CURRENT_SELECTION.get().selective_historical:
+            if self.connection.execute('SELECT 1 FROM docent_bag_snapshots WHERE document_id=%s LIMIT 1', (document_id,)).fetchone():
+                raise ValueError('historical_existing_bag_requires_reconciliation')
+            return
         self.connection.execute(
             """
             DELETE FROM docent_bag_members

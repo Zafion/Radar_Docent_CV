@@ -108,6 +108,11 @@ class DifficultCoverageStore:
             processing_unsuccessful(self.connection, parse_run_id, status)
 
     def clear_for_document(self, document_id: int) -> None:
+        from app.services.parse_selection import CURRENT_SELECTION
+        if CURRENT_SELECTION.get().selective_historical:
+            if self.connection.execute('SELECT 1 FROM difficult_coverage_positions WHERE document_id=%s LIMIT 1', (document_id,)).fetchone():
+                raise ValueError('historical_existing_coverage_requires_reconciliation')
+            return
         self.connection.execute(
             """
             DELETE FROM difficult_coverage_candidates
@@ -145,6 +150,8 @@ class DifficultCoverageStore:
         registro_inferior: str | None,
         raw_header_text: str,
     ) -> int:
+        from app.services.parse_selection import CURRENT_SELECTION
+        availability = 'unknown' if CURRENT_SELECTION.get().selective_historical else 'available'
         cursor = self.connection.execute(
             """
             INSERT INTO difficult_coverage_positions (
@@ -161,9 +168,10 @@ class DifficultCoverageStore:
                 sorteo_number,
                 registro_superior,
                 registro_inferior,
-                raw_header_text
+                raw_header_text,
+                availability_status
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             RETURNING id
             """,
             (
@@ -181,6 +189,7 @@ class DifficultCoverageStore:
                 registro_superior,
                 registro_inferior,
                 raw_header_text,
+                availability,
             ),
         )
         return int(cursor.fetchone()[0])

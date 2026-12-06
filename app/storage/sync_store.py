@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.services.discovery.base import DiscoveredAsset
-from app.storage.db import get_connection
+from app.storage.db import get_connection, in_trial_scope
 
 
 class SyncStore:
@@ -19,6 +19,15 @@ class SyncStore:
         source_url: str,
         label: str,
     ) -> int:
+        if in_trial_scope():
+            row = self.connection.execute(
+                'SELECT id, source_url FROM sources WHERE source_key = %s', (source_key,)
+            ).fetchone()
+            if row is not None:
+                if row['source_url'] != source_url:
+                    raise ValueError('existing_source_url_conflict')
+                return int(row['id'])
+            raise ValueError('trial_source_not_preexisting')
         row = self.connection.execute(
             """
             SELECT id

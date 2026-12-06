@@ -164,6 +164,11 @@ class NonDocentStore:
         status_text: str | None,
         notes: str | None,
     ) -> int:
+        from app.services.parse_selection import CURRENT_SELECTION
+        historical = CURRENT_SELECTION.get().selective_historical
+        if historical:
+            if self.connection.execute('SELECT 1 FROM non_docent_publications WHERE document_id=%s LIMIT 1', (document_id,)).fetchone():
+                raise ValueError('historical_existing_publication_requires_reconciliation')
         cursor = self.connection.execute(
             """
             INSERT INTO non_docent_publications (
@@ -177,9 +182,11 @@ class NonDocentStore:
                 publication_date_text,
                 publication_date_iso,
                 status_text,
-                notes
+                notes,
+                availability_status,
+                is_current
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (document_id) DO UPDATE
             SET
                 staff_group_id = EXCLUDED.staff_group_id,
@@ -207,11 +214,22 @@ class NonDocentStore:
                 publication_date_iso,
                 status_text,
                 notes,
+                'unknown' if historical else 'available',
+                not historical,
             ),
         )
         return int(cursor.fetchone()[0])
 
     def clear_publication_rows(self, *, publication_id: int) -> None:
+        from app.services.parse_selection import CURRENT_SELECTION
+        if CURRENT_SELECTION.get().selective_historical:
+            exists = self.connection.execute('''SELECT 1 FROM non_docent_bag_snapshots WHERE publication_id=%s
+                UNION ALL SELECT 1 FROM non_docent_awards WHERE publication_id=%s
+                UNION ALL SELECT 1 FROM non_docent_offered_positions WHERE publication_id=%s LIMIT 1''',
+                (publication_id, publication_id, publication_id)).fetchone()
+            if exists:
+                raise ValueError('historical_existing_publication_rows_require_reconciliation')
+            return
         self.connection.execute(
             """
             DELETE FROM non_docent_bag_members
@@ -253,6 +271,8 @@ class NonDocentStore:
         reason: str | None,
         raw_row_text: str,
     ) -> int:
+        from app.services.parse_selection import CURRENT_SELECTION
+        availability = 'unknown' if CURRENT_SELECTION.get().selective_historical else 'available'
         cursor = self.connection.execute(
             """
             INSERT INTO non_docent_offered_positions (
@@ -268,9 +288,10 @@ class NonDocentStore:
                 occupancy_percent,
                 functional_assignment,
                 reason,
-                raw_row_text
+                raw_row_text,
+                availability_status
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             RETURNING id
             """,
             (
@@ -287,6 +308,7 @@ class NonDocentStore:
                 functional_assignment,
                 reason,
                 raw_row_text,
+                availability,
             ),
         )
         return int(cursor.fetchone()[0])

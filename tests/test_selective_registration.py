@@ -53,6 +53,33 @@ class SelectedRegistrationTests(unittest.TestCase):
                 self.service.register_selected_live([self.entry])
         self.store.connection.commit.assert_not_called()
 
+    def test_historical_is_registered_without_live_intent(self):
+        self.row['notification_ingest_intent'] = 'historical_import'
+        with patch('app.services.document_registry.DocumentStore', return_value=self.store), \
+             patch('app.services.document_registry.register_detection') as detection:
+            result = self.service.register_selected_historical([self.entry])
+        self.assertEqual(result[0]['document_id'], 7)
+        self.assertEqual(detection.call_args.args[-1], 'historical_import')
+
+    def test_historical_reuses_identical_registered_document(self):
+        self.row.update(notification_ingest_intent='historical_import', existing_document_id=11,
+                        existing_detection_intent='historical_import', existing_detection_url=self.entry['canonical_url'])
+        with patch('app.services.document_registry.DocumentStore', return_value=self.store):
+            result = self.service.register_selected_historical([self.entry])
+        self.assertEqual(result[0]['document_id'], 11)
+        self.store.create_document.assert_not_called()
+
+    def test_historical_rejects_live_version_and_mismatched_registration(self):
+        with patch('app.services.document_registry.DocumentStore', return_value=self.store):
+            with self.assertRaisesRegex(ValueError, 'non_historical'):
+                self.service.register_selected_historical([self.entry])
+        self.row.update(notification_ingest_intent='historical_import', existing_document_id=11,
+                        existing_detection_intent='live_new', existing_detection_url=self.entry['canonical_url'])
+        with patch('app.services.document_registry.DocumentStore', return_value=self.store):
+            with self.assertRaisesRegex(ValueError, 'not_authorized'):
+                self.service.register_selected_historical([self.entry])
+        self.store.create_document.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

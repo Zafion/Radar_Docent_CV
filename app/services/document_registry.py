@@ -30,6 +30,17 @@ class DocumentRegistryService:
         This primitive does not authenticate provenance or establish novelty;
         callers must do so before invoking it. It is not a production runner.
         """
+        return self._register_selected(entries, 'live_new')
+
+    def register_selected_historical(self, entries: list[dict]) -> list[dict]:
+        """Register explicitly identified historical versions without live intent.
+
+        Callers must independently authenticate the batch and the destination;
+        this primitive alone is not an authorization to write.
+        """
+        return self._register_selected(entries, 'historical_import')
+
+    def _register_selected(self, entries: list[dict], intent: str) -> list[dict]:
         import re
         from app.services.parse_selection import verified_sha
 
@@ -55,13 +66,13 @@ class DocumentRegistryService:
                 row = by_id[e['asset_id']]
                 if any(row[k] != e[k] for k in ('document_version_id', 'sha256', 'canonical_url', 'source_key')):
                     raise ValueError('selection_identity_mismatch')
-                if row['notification_ingest_intent'] != 'live_new':
-                    raise ValueError('non_live_version')
+                if row['notification_ingest_intent'] != intent:
+                    raise ValueError('non_live_version' if intent == 'live_new' else 'non_historical_version')
                 verified_sha(row['file_path'], e['sha256'])
                 if row.get('existing_document_id') is not None:
-                    if (row['existing_detection_intent'] != 'live_new'
+                    if (row['existing_detection_intent'] != intent
                             or row['existing_detection_url'] != e['canonical_url']):
-                        raise ValueError('registered_document_not_authorized_live')
+                        raise ValueError('registered_document_not_authorized_' + intent)
                     result.append({'document_id': row['existing_document_id'],
                                    'document_version_id': e['document_version_id'],
                                    'sha256': e['sha256']})
@@ -79,7 +90,7 @@ class DocumentRegistryService:
                     document_date_text=classified.document_date_text, document_date_iso=classified.document_date_iso,
                     list_scope=classified.list_scope, notes='classifier_version=' + classified.classifier_version)
                 register_detection(store.connection, document_id, e['document_version_id'],
-                                   e['canonical_url'], row['publication_date_text'], 'live_new')
+                                   e['canonical_url'], row['publication_date_text'], intent)
                 result.append({'document_id': document_id, 'document_version_id': e['document_version_id'], 'sha256': e['sha256']})
             store.connection.commit()
             return result

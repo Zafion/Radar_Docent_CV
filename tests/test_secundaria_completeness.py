@@ -7,6 +7,21 @@ from app.services.final_award_listing_secundaria_parser import (
 
 
 class SecondaryCompletenessTests(unittest.TestCase):
+    def test_compacted_itinerant_marker_starts_a_new_result(self):
+        service = FinalAwardListingSecundariaParserService()
+        self.assertTrue(service._is_entry_start(['44', 'SUBSTITUCIÓ INDETERMINADAItinerante'], 0))
+        self.assertTrue(service._is_entry_start(['44', 'SUBSTITUCIÓ DETERMINADA ITINERANTE'], 0))
+        self.assertFalse(service._is_entry_start(['44', 'SUBSTITUCIÓ INDETERMINADAOTRO'], 0))
+
+    def test_compacted_marker_preserves_previous_result(self):
+        lines = ['59/2', 'VACANT', 'Persona, Ejemplo Petición: 4', 'No adjudicat',
+                 '60', 'SUBSTITUCIÓ INDETERMINADAItinerante',
+                 'Otra, Persona Petición: 6', 'No adjudicat']
+        service = FinalAwardListingSecundariaParserService()
+        with patch.object(service, '_extract_clean_lines', return_value=lines):
+            rows = service._parse_document({'file_path': '/fixture'})
+        self.assertEqual([row.order_number for row in rows], [59, 60])
+
     def test_order_only_non_award_gets_person_from_own_petition_not_assignment(self):
         lines = ['59/2', 'VACANT', 'Persona, Ejemplo Petición: 4', 'No adjudicat',
                  '416/60', 'VACANT', 'Otra, Persona Petición: 6', 'No adjudicat']

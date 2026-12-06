@@ -43,7 +43,7 @@ class ParseDispatchRunResult:
 
 class DocumentParseDispatcherService:
     def run(self, *, allow_global_matcher: bool = False) -> ParseDispatchRunResult:
-        if allow_global_matcher and (CURRENT_SELECTION.get().reprocess or CURRENT_SELECTION.get().selective_live):
+        if allow_global_matcher and (CURRENT_SELECTION.get().reprocess or CURRENT_SELECTION.get().selective_live or CURRENT_SELECTION.get().selective_historical):
             raise ValueError('global_matcher_forbidden_for_explicit_document_selection')
         parser_definitions = [
             ("offered_positions", OfferedPositionsParserService()),

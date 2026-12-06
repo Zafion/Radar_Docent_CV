@@ -20,6 +20,45 @@ def _require_db_url() -> str:
 _pool: ConnectionPool | None = None
 _write_fence = ContextVar('selective_write_fence', default=None)
 _transaction_authorization = ContextVar('selective_transaction_authorization', default=None)
+_connection_verifier = ContextVar('selective_connection_verifier', default=None)
+_trial_conninfo = ContextVar('pipeline_trial_conninfo', default=None)
+
+
+def in_trial_scope() -> bool:
+    return _trial_conninfo.get() is not None
+
+
+@contextmanager
+def trial_connections(conninfo, identity):
+    """Use one explicit trial DSN and verify every newly opened store connection."""
+    from psycopg.conninfo import conninfo_to_dict
+    if any(key.startswith('PG') for key in os.environ):
+        raise ValueError('libpq_environment_must_be_empty')
+    params = conninfo_to_dict(conninfo)
+    if (params.get('host') != identity.socket or params.get('port') != str(identity.port)
+            or params.get('dbname') != identity.database or params.get('user') != identity.role
+            or any(params.get(key) for key in ('service', 'hostaddr', 'options'))):
+        raise ValueError('trial_conninfo_mismatch')
+    token = _trial_conninfo.set(conninfo)
+    try:
+        with verified_connections(identity.verify):
+            yield
+    finally:
+        _trial_conninfo.reset(token)
+
+
+@contextmanager
+def verified_connections(verifier):
+    """Verify each newly opened store connection before handing it to a caller."""
+    if not callable(verifier):
+        raise ValueError('connection_verifier_required')
+    if _trial_conninfo.get() is not None and _connection_verifier.get() is not None:
+        raise RuntimeError('trial_verifier_override_forbidden')
+    token = _connection_verifier.set(verifier)
+    try:
+        yield
+    finally:
+        _connection_verifier.reset(token)
 
 
 @contextmanager
@@ -37,6 +76,8 @@ def selective_transaction_fence(fence, authorization=None):
 
 
 def get_pool() -> ConnectionPool:
+    if _connection_verifier.get() is not None:
+        raise RuntimeError('pool_forbidden_in_verified_scope')
     global _pool
     if _pool is None:
         _pool = ConnectionPool(
@@ -60,15 +101,25 @@ def close_pool() -> None:
 
 
 def _open_connection() -> psycopg.Connection:
-    return psycopg.connect(
-        _require_db_url(),
+    if _trial_conninfo.get() is not None and _connection_verifier.get() is None:
+        raise RuntimeError('trial_connection_verifier_required')
+    conn = psycopg.connect(
+        _trial_conninfo.get() or _require_db_url(),
         autocommit=False,
         row_factory=dict_row,
     )
+    verifier = _connection_verifier.get()
+    if verifier is not None:
+        try:
+            verifier(conn)
+        except BaseException:
+            conn.close()
+            raise
+    return conn
 
 
 def get_raw_connection() -> psycopg.Connection:
-    if _transaction_authorization.get() is not None:
+    if _transaction_authorization.get() is not None or _trial_conninfo.get() is not None:
         raise RuntimeError('raw_connection_forbidden_in_selective_scope')
     return _open_connection()
 

@@ -254,5 +254,74 @@ class SelectiveV3EndToEnd(unittest.TestCase):
                     self.assertEqual(c.execute('SELECT to_jsonb(d)::text AS row FROM selective_baseline_decision d WHERE baseline_id=%s AND canonical_url=%s',
                         ('synthetic-e2e','https://ceice.gva.es'+path)).fetchone()['row'],saved)
 
+    def test_historical_real_import_resume_and_idempotence(self):
+        with FreshCluster() as cluster:
+            with psycopg.connect(cluster.dsn('postgres'), autocommit=True) as db:
+                cluster.verify(db)
+                db.execute('CREATE DATABASE funk_validation')
+            with psycopg.connect(cluster.dsn(), autocommit=True) as db:
+                cluster.verify(db)
+                db.execute((ROOT/'app/storage/schema.sql').read_text())
+                db.execute('CREATE TABLE selective_cycle_authority(scope text PRIMARY KEY,generation bigint NOT NULL,token text NOT NULL,active boolean NOT NULL)')
+                db.execute("INSERT INTO selective_cycle_authority VALUES('synthetic-cycle',1,'historical-token',true)")
+                db.execute("CREATE FUNCTION synthetic_abort_registration() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected'; END $$")
+                db.execute('CREATE TRIGGER synthetic_abort BEFORE INSERT ON documents FOR EACH ROW EXECUTE FUNCTION synthetic_abort_registration()')
+            staging=cluster.root/'staging';staging.mkdir()
+            pdf=text_pdf('4-E. TERAPIA OCUPACIONAL 51.95 AE APELLIDO SINTETICO NOMBRE No 123 - CENTRO SINTETICO')
+            page=b'<a href="/doc.pdf">Adjudicacion definitiva ADC</a>'
+            (staging/'doc.pdf').write_bytes(pdf);(staging/'page.html').write_bytes(page)
+            url='https://example.invalid/doc.pdf'
+            payload={'format':'funkcionario.selective-technical.v3','entries':[{
+                'identity':url,'file':'doc.pdf','sha256':hashlib.sha256(pdf).hexdigest(),'size_bytes':len(pdf),
+                'asset':{'source_key':'synthetic_history','source_url':'https://example.invalid/page',
+                         'canonical_url':url,'url':url,'asset_role':'non_docent_adc_award_pdf',
+                         'title':'Adjudicacion definitiva ADC','publication_date_text':None},
+                'evidence':{'html_file':'page.html','html_sha256':hashlib.sha256(page).hexdigest(),
+                            'page_url':'https://example.invalid/page',
+                            'observed_utc':datetime.now(timezone.utc).isoformat(),
+                            'final_page_url':'https://example.invalid/page','linked_url':url}}]}
+            manifest=cluster.root/'manifest.json';raw=json.dumps(payload).encode();manifest.write_bytes(raw)
+            locks=[cluster.root/'one.lock',cluster.root/'two.lock']
+            for p in locks:p.touch(mode=0o600)
+            cmd=[sys.executable,str(ROOT/'scripts/run_selective_v3.py'),
+                 '--synthetic-test-root',str(cluster.root),'--synthetic-token',cluster.token,
+                 '--synthetic-fence-token','historical-token','--synthetic-fence-generation','1',
+                 '--synthetic-baseline-id','synthetic-history','--synthetic-historical',
+                 '--manifest',str(manifest),'--manifest-sha256',hashlib.sha256(raw).hexdigest(),
+                 '--staging',str(staging),'--lock-one',str(locks[0]),'--lock-two',str(locks[1])]
+            env={k:v for k,v in os.environ.items() if not k.startswith(('PG','RADAR_','DATABASE_','NOTIFICATION_','TELEGRAM_'))}
+            env.update(RADAR_DOCENT_DB_URL=cluster.dsn(),ENABLE_NOTIFICATIONS='0')
+            def execute():
+                supervisor=LockSupervisor(locks)
+                try:
+                    with patch.dict(os.environ,env,clear=True):return supervisor.run_once(cmd)
+                finally:supervisor.close()
+            self.assertEqual(execute(),2)
+            with psycopg.connect(cluster.dsn(),autocommit=True,row_factory=dict_row) as db:
+                self.assertEqual(db.execute('SELECT count(*) n FROM document_versions').fetchone()['n'],1)
+                self.assertEqual(db.execute('SELECT count(*) n FROM documents').fetchone()['n'],0)
+                db.execute('DROP TRIGGER synthetic_abort ON documents')
+            self.assertEqual(execute(),0)
+            with psycopg.connect(cluster.dsn(),row_factory=dict_row) as db:
+                before=[db.execute('SELECT count(*) n FROM '+table).fetchone()['n'] for table in
+                        ('document_versions','documents','document_parse_runs','non_docent_awards',
+                         'award_results','award_assignments','offered_positions','public_alerts','notification_posts','push_notification_events')]
+                self.assertEqual(before[:4],[1,1,1,1])
+                self.assertEqual(before[4:],[0,0,0,0,0,0])
+                self.assertEqual(db.execute('SELECT notification_ingest_intent FROM document_versions').fetchone()['notification_ingest_intent'],'historical_import')
+                publication=db.execute('SELECT availability_status,is_current FROM non_docent_publications').fetchone()
+                self.assertEqual(publication['availability_status'],'unknown')
+                self.assertFalse(publication['is_current'])
+            self.assertEqual(execute(),0)
+            with psycopg.connect(cluster.dsn(),row_factory=dict_row) as db:
+                after=[db.execute('SELECT count(*) n FROM '+table).fetchone()['n'] for table in
+                       ('document_versions','documents','document_parse_runs','non_docent_awards',
+                        'award_results','award_assignments','offered_positions','public_alerts','notification_posts','push_notification_events')]
+                self.assertEqual(before,after)
+            env['RADAR_DOCENT_DB_URL']=cluster.dsn('postgres')
+            self.assertEqual(execute(),2)
+            with psycopg.connect(cluster.dsn('postgres'),row_factory=dict_row) as db:
+                self.assertIsNone(db.execute("SELECT to_regclass('public.document_versions') AS t").fetchone()['t'])
+
 
 if __name__=='__main__':unittest.main()

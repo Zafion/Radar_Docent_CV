@@ -104,6 +104,19 @@ def build_versioned_filename(original_filename: str, sha256: str) -> str:
     return f"{stem}__{sha256[:12]}{suffix}"
 
 
+def prepare_batch_directory(output_dir: Path, batch_id: str) -> Path:
+    """Allocate an isolated immutable-name batch; never replace an earlier run."""
+    if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}', batch_id):
+        raise ValueError('invalid_batch_id')
+    batches = output_dir / 'batches'
+    batches.mkdir(parents=True, exist_ok=True)
+    if batches.is_symlink() or not batches.is_dir():
+        raise ValueError('unsafe_batch_root')
+    batch = batches / batch_id
+    batch.mkdir(mode=0o700, exist_ok=False)
+    return batch
+
+
 def hardlink_or_copy(source: Path, destination: Path) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     if destination.exists():
@@ -292,7 +305,7 @@ def select_adapters(source_keys: list[str] | None):
 
 def main(*, policy_factory=None) -> int:
     parser = argparse.ArgumentParser(
-        description="Fetch CEICE assets from a local network and build a manifest for Hetzner import."
+        description="Fetch CEICE assets from a local network and build a manifest for remote import."
     )
     parser.add_argument(
         "--output-dir",
@@ -334,6 +347,7 @@ def main(*, policy_factory=None) -> int:
     parser.add_argument("--max-revalidations", type=int, default=10,
                         help="Máximo de revalidaciones por ejecución; default: 10. No limita --redownload-known.")
     parser.add_argument("--max-download-mb", type=float, default=50.0, help="Límite por documento, default: 50 MiB.")
+    parser.add_argument('--batch-id', help='Create a separate non-overwriting batch under output-dir/batches.')
     args = parser.parse_args()
     if args.max_download_mb <= 0:
         parser.error("El límite de descarga debe ser positivo")
@@ -346,14 +360,14 @@ def main(*, policy_factory=None) -> int:
     output_dir = Path(args.output_dir)
     cache_dir = output_dir / "cache"
     cache_files_dir = cache_dir / "files"
-    current_dir = output_dir / "current"
+    current_dir = prepare_batch_directory(output_dir, args.batch_id) if args.batch_id else output_dir / "current"
     current_files_dir = current_dir / "files"
     v3_stage = current_dir / "selective_v3"
     state_path = output_dir / "state.json"
 
     cache_files_dir.mkdir(parents=True, exist_ok=True)
 
-    if current_dir.exists():
+    if not args.batch_id and current_dir.exists():
         shutil.rmtree(current_dir)
     current_files_dir.mkdir(parents=True, exist_ok=True)
     v3_stage.mkdir(parents=True, exist_ok=True)
@@ -700,6 +714,14 @@ def main(*, policy_factory=None) -> int:
     write_json(current_dir/'selective_v3_status.json',v3_status)
     write_json(current_dir / "manifest.json", manifest)
     write_json(state_path, state)
+    if args.batch_id:
+        manifest_bytes = (current_dir / 'manifest.json').read_bytes()
+        write_json(current_dir / 'batch_status.json', {
+            'format': 'funkcionario.fetch-batch-status.v1', 'batch_id': args.batch_id,
+            'fetch_status': 'partial' if has_source_failures else 'complete',
+            'manifest_sha256': hashlib.sha256(manifest_bytes).hexdigest(),
+            'selective_v3_status': v3_status,
+        })
 
     print("=" * 100)
     print(f"Manifest: {current_dir / 'manifest.json'}")

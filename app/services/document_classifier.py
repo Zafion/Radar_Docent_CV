@@ -364,6 +364,13 @@ class DocumentClassifierService:
         title: str,
         combined_text: str,
     ) -> tuple[str, Optional[str], str] | None:
+        continuous = re.fullmatch(
+            r"\d{6}_lis_(mae|sec)_r\d+p\d+p\d+(?:__[0-9a-f]+)?\.pdf", filename
+        )
+        if continuous:
+            scope = "maestros" if continuous[1] == "mae" else "secundaria_otros"
+            return "final_award_listing", scope, "filename=continuous_award_listing"
+
         if re.fullmatch(r"lis_vac_act_adj_ini_\d{2}_\d{2}(?:__[0-9a-f]+)?\.pdf", filename):
             return "offered_positions", "inicio_curso", "filename=vacancy_update_inicio_curso"
 

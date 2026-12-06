@@ -110,6 +110,14 @@ class AwardResultsStore:
             processing_unsuccessful(self.connection, parse_run_id, status)
 
     def clear_award_results_for_document(self, document_id: int) -> None:
+        from app.services.parse_selection import CURRENT_SELECTION
+        if CURRENT_SELECTION.get().selective_historical:
+            existing = self.connection.execute(
+                'SELECT 1 FROM award_results WHERE document_id=%s LIMIT 1', (document_id,)
+            ).fetchone()
+            if existing:
+                raise ValueError('historical_existing_awards_require_reconciliation')
+            return
         self.connection.execute(
             """
             DELETE FROM award_assignments

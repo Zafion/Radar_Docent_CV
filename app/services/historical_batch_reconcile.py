@@ -51,6 +51,32 @@ def apply_mixed_plan(plan,insert_one,quarantine_one):
         elif category in ('C','E'):quarantine_one(action['source_id'],category,action.get('changed_fields',[]))
     return dict(counts)
 
+def plan_document_award_rows(baseline, reconstructed):
+    """Plan award rows only after both sides have the same attested document SHA.
+
+    Ordinals are documentary locators, not person identifiers. If any shared
+    ordinal conflicts, an apparent new ordinal could instead be a shifted row;
+    quarantine all such additions until the conflict is resolved. Existing
+    destination-only rows are preserved and never treated as deletions.
+    This plan deliberately does not authorise document creation, assignments,
+    procedures, or publication; callers must verify the complete source PDF.
+    """
+    fields = ['raw_block_text', 'status', 'body_code', 'specialty_code']
+    plan = plan_mixed_rows(baseline, reconstructed, ['order_number'], fields)
+    bad_source = {r['source_id'] for r in reconstructed if not r.get('raw_block_text') or not r.get('status')}
+    for action in plan['actions']:
+        if action['source_id'] in bad_source:
+            action.update(category='E', reason='source_record_incomplete')
+    target_ordinals = Counter(r.get('order_number') for r in baseline)
+    unsafe = (plan['unkeyed_baseline'] or any(count > 1 for count in target_ordinals.values()) or
+              any(not r.get('raw_block_text') or not r.get('status') for r in baseline) or
+              any(a['category'] in ('C', 'E') for a in plan['actions']))
+    if unsafe:
+        for action in plan['actions']:
+            if action['category'] == 'B':
+                action.update(category='E', reason='document_has_identity_conflicts')
+    return plan
+
 def load_mixed_rows(db,document_id,family):
     """Read one document at a time; source IDs never serve as cross-DB keys."""
     if family=='bag_members':

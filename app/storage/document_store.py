@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.storage.db import get_connection
+from app.storage.db import get_connection, in_trial_scope
 
 
 class DocumentStore:
@@ -16,8 +16,7 @@ class DocumentStore:
         """Select only requested assets; caller must authenticate the allowlist."""
         if not asset_ids or len(asset_ids) != len(set(asset_ids)):
             raise ValueError('invalid_selected_asset_ids')
-        rows = self.connection.execute(
-            """SELECT a.id AS asset_id, a.asset_role, a.title AS asset_title,
+        query = """SELECT a.id AS asset_id, a.asset_role, a.title AS asset_title,
                    a.section, a.publication_label, a.publication_date_text,
                    a.url, a.canonical_url, a.document_version_id,
                    s.id AS source_id, s.source_key, s.label AS source_label,
@@ -31,7 +30,17 @@ class DocumentStore:
                LEFT JOIN documents d ON d.document_version_id=dv.id
                LEFT JOIN notification_document_state ns ON ns.document_id=d.id
                WHERE a.id=ANY(%s)
-               ORDER BY a.id FOR UPDATE OF dv""", (asset_ids,)).fetchall()
+               ORDER BY a.id"""
+        if not in_trial_scope():
+            query += ' FOR UPDATE OF dv'
+        rows = self.connection.execute(query, (asset_ids,)).fetchall()
+        if in_trial_scope():
+            for version in sorted({row['document_version_id'] for row in rows}):
+                locked = self.connection.execute('SELECT recovery_lab.lock_version(%s) AS locked', (version,)).fetchone()
+                if not locked or not locked['locked']:
+                    raise ValueError('trial_document_version_lock_failed')
+            # Re-read after locking; registry checks all identities again.
+            rows = self.connection.execute(query, (asset_ids,)).fetchall()
         return [dict(row) for row in rows]
 
     def list_unregistered_document_candidates(self) -> list[dict[str, Any]]:

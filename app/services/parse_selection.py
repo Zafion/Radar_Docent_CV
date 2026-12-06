@@ -13,6 +13,7 @@ class Selection:
     entries: tuple = ()
     reprocess: bool = False
     selective_live: bool = False
+    selective_historical: bool = False
 
 
 CURRENT_SELECTION = ContextVar('parse_selection', default=Selection())
@@ -45,6 +46,20 @@ def reason(item, parser_key, parser_version, selection=None):
     selection = selection or CURRENT_SELECTION.get()
     if item['doc_family'] == 'unknown':
         return 'unknown_requires_separate_classification'
+    if selection.selective_historical:
+        match = next((e for e in selection.entries
+                      if e['document_id'] == item['document_id']
+                      and e['document_version_id'] == item['document_version_id']
+                      and e['sha256'] == item['sha256']), None)
+        if match is None:
+            return 'outside_explicit_historical_selection'
+        if item['ingest_intent'] != 'historical_import':
+            return 'historical_import_required'
+        if item['latest_run_id'] is not None or item['parsed_at'] is not None:
+            return 'previous_attempt_requires_plan'
+        if item['corrected_url'] or item['delivery_hold_reason']:
+            return 'correction_or_hold_requires_plan'
+        return None
     if selection.selective_live:
         match = next((e for e in selection.entries
                       if e['document_id'] == item['document_id']
@@ -93,6 +108,12 @@ def selective_live_selection(entries):
         seen.add(entry['document_version_id'])
         verified.append(dict(entry))
     return Selection(tuple(verified), False, True)
+
+
+def selective_historical_selection(entries):
+    """Select first attempts by explicit document identity, without live intent."""
+    verified = selective_live_selection(entries)
+    return Selection(entries=verified.entries, selective_historical=True)
 
 
 def filter_candidates(conn, rows, parser_key, parser_version):

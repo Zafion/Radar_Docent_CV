@@ -108,6 +108,14 @@ class OfferedPositionsStore:
             processing_unsuccessful(self.connection, parse_run_id, status)
 
     def clear_offered_positions_for_document(self, document_id: int) -> None:
+        from app.services.parse_selection import CURRENT_SELECTION
+        if CURRENT_SELECTION.get().selective_historical:
+            existing = self.connection.execute(
+                'SELECT 1 FROM offered_positions WHERE document_id=%s LIMIT 1', (document_id,)
+            ).fetchone()
+            if existing:
+                raise ValueError('historical_existing_positions_require_reconciliation')
+            return
         self.connection.execute(
             """
             UPDATE award_assignments
@@ -152,6 +160,8 @@ class OfferedPositionsStore:
         observations: str | None,
         raw_row_text: str,
     ) -> int:
+        from app.services.parse_selection import CURRENT_SELECTION
+        availability = 'unknown' if CURRENT_SELECTION.get().selective_historical else 'available'
         cursor = self.connection.execute(
             """
             INSERT INTO offered_positions (
@@ -173,9 +183,10 @@ class OfferedPositionsStore:
                 position_type,
                 composition,
                 observations,
-                raw_row_text
+                raw_row_text,
+                availability_status
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             RETURNING id
             """,
             (
@@ -198,6 +209,7 @@ class OfferedPositionsStore:
                 composition,
                 observations,
                 raw_row_text,
+                availability,
             ),
         )
         return int(cursor.fetchone()[0])

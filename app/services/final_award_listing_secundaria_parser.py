@@ -19,7 +19,7 @@ from app.services.career_practice_award_parser import (
 
 
 PARSER_KEY = "final_award_listing_secundaria_parser"
-PARSER_VERSION = "0.4.2"
+PARSER_VERSION = "0.4.3"
 
 ENTRY_START_WITH_NAME_RE = re.compile(
     r"^(?P<order>\d{1,5})(?:\s*/\s*\d{1,5})?\s*"
@@ -628,7 +628,7 @@ class FinalAwardListingSecundariaParserService:
         return (
             upper in ASSIGNMENT_KIND_VALUES
             or upper.startswith("VACANT")
-            or bool(re.fullmatch(r"SUBSTITUCIÓ (?:DETERMINADA|INDETERMINADA) ITINERANTE", upper))
+            or bool(re.fullmatch(r"SUBSTITUCIÓ (?:DETERMINADA|INDETERMINADA)\s*ITINERANTE", upper))
         )
 
     def _looks_like_hours_line(self, line: str) -> bool:
