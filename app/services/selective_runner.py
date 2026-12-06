@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 from psycopg.conninfo import conninfo_to_dict
 
+from app.services.document_payload import filename_from_url
 from app.services.document_registry import DocumentRegistryService
 from app.services.selective_live_parser import parse_selected, parse_selected_historical
 from app.services.selective_lock_supervisor import InheritedLockFence
@@ -91,6 +92,12 @@ def run_synthetic_v3(*, root, cluster_token, staging, manifest_bytes, manifest_s
             anchor.close()
 
 
+def _source_pdf_basename(entry):
+    """Classification uses the publisher basename, not an opaque intake filename."""
+    name = filename_from_url(entry["asset"]["url"])
+    return name if name.lower().endswith(".pdf") else entry["file"]
+
+
 def _run_validated(entries,staging,root,fence,*,intent='live_new'):
     from app.storage.db import get_connection
     db=get_connection()
@@ -120,7 +127,7 @@ def _run_validated(entries,staging,root,fence,*,intent='live_new'):
             db.rollback()
             source_asset=dict(asset,downloadable=True)
             result=dict(status='downloaded',asset=source_asset,sha256=sha,
-                        original_filename=entry['file'],stored_filename=sha+'.pdf',
+                        original_filename=_source_pdf_basename(entry),stored_filename=sha+'.pdf',
                         relative_file_path=entry['file'],size_bytes=entry['size_bytes'],content_type='application/pdf')
             legacy={'schema_version':1,'sources':[{'source_key':asset['source_key'],
                     'source_url':asset['source_url'],'source_label':asset['source_key'],
